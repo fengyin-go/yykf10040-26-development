@@ -38,9 +38,12 @@ class Store:
             token = self.active.set((db, module, records))
             try:
                 yield
+                # 运行中新出现的模块（如缺证办理的到场/照片/待办）没有种子行，
+                # 直接 UPDATE 会零行命中而静默丢失，这里改为 UPSERT。
                 db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
+                    "INSERT INTO modules(name, records) VALUES (?,?) "
+                    "ON CONFLICT(name) DO UPDATE SET records=excluded.records",
+                    (module, json.dumps(records, ensure_ascii=False)),
                 )
             finally:
                 self.active.reset(token)
@@ -53,7 +56,10 @@ class Store:
         return json.loads(row[0]) if row else []
 
     def module_names(self):
-        return sorted(SEED_ROWS)
+        names = set(SEED_ROWS)
+        with closing(self.connect()) as db:
+            names.update(name for (name,) in db.execute("SELECT name FROM modules"))
+        return sorted(names)
 
     def rows(self, module):
         active = self.active.get()
